@@ -171,6 +171,15 @@ PVOID QpsGetClientData(
     IN  LONGLONG ClientId
     );
 
+// Get the access token of the client that sent the data returned by QpsRead().
+// It's captured when the server first reads from the client. Caller must CloseHandle() it.
+WINDOWSUTILS_API
+DWORD QpsGetClientToken(
+    IN  PIPE_SERVER Server,
+    IN  LONGLONG ClientId,
+    OUT HANDLE *Token
+    );
+
 // Client API: connect to a server.
 WINDOWSUTILS_API
 DWORD QpsConnect(
