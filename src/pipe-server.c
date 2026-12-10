@@ -44,6 +44,7 @@ typedef struct _PIPE_CLIENT
     HANDLE WriterThread;
     LONG RefCount;
     PVOID UserData;
+    HANDLE Token; // client's token, captured from ReadPipe when the first data is read
 } PIPE_CLIENT, *PPIPE_CLIENT;
 
 typedef struct _PIPE_SERVER
@@ -261,6 +262,8 @@ static void QpsReleaseClient(
         LogDebug("[%lld] freeing client data %p", Client->Id, Client);
         CmqDestroy(Client->ReadBuffer);
         CmqDestroy(Client->WriteBuffer);
+        if (Client->Token)
+            CloseHandle(Client->Token);
 
         DeleteCriticalSection(&Client->Lock);
 
@@ -336,6 +339,16 @@ static DWORD WINAPI QpsReaderThread(
         // we have some data from the pipe, add it to the read buffer
         EnterCriticalSection(&client->Lock);
         LogVerbose("[%lld] read %lu 0x%lx", client->Id, transferred, transferred);
+
+        // Pipe impersonation uses the security context of the data read last,
+        // so this identifies the client that sent the data we're queuing.
+        if (!client->Token && ImpersonateNamedPipeClient(pipe))
+        {
+            if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_IMPERSONATE, TRUE, &client->Token))
+                client->Token = NULL;
+            if (!RevertToSelf())
+                exit(win_perror("RevertToSelf"));
+        }
 
         if (!CmqAddData(client->ReadBuffer, buffer, transferred))
         {
@@ -834,6 +847,30 @@ PVOID QpsGetClientData(
     LeaveCriticalSection(&client->Lock);
     QpsReleaseClient(Server, client);
     return data;
+}
+
+DWORD QpsGetClientToken(
+    IN  PIPE_SERVER Server,
+    IN  LONGLONG ClientId,
+    OUT HANDLE *Token
+    )
+{
+    PPIPE_CLIENT client = QpsGetClient(Server, ClientId);
+    DWORD status = ERROR_SUCCESS;
+
+    LogVerbose("[%lld]", ClientId);
+    *Token = NULL;
+    if (!client)
+        return ERROR_NOT_CONNECTED;
+
+    EnterCriticalSection(&client->Lock);
+    if (!client->Token)
+        status = ERROR_NO_TOKEN;
+    else if (!DuplicateHandle(GetCurrentProcess(), client->Token, GetCurrentProcess(), Token, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        status = GetLastError();
+    LeaveCriticalSection(&client->Lock);
+    QpsReleaseClient(Server, client);
+    return status;
 }
 
 DWORD QpsConnect(
